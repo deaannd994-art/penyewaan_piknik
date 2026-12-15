@@ -5,10 +5,6 @@
 ---
 
 ## 🌐 1. Informasi Aplikasi & Deskripsi
-
-
-## 🌐 Akses Live Deployment (Vercel)
-
 Kunjungi website Tulip.projectt melalui tautan berikut:
 
 - 🌐 [Kunjungi Dashboard Pelanggan](https://www.penyewaanpikniktulip.my.id/pelanggan/dashboard.php)
