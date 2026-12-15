@@ -6,9 +6,13 @@
 
 ## 🌐 1. Informasi Aplikasi & Deskripsi
 
-### Tautan Aplikasi & Repositori
+
+## 🌐 Akses Live Deployment (Vercel)
+
 Kunjungi website Tulip.projectt melalui tautan berikut:
-- 🌐 **Live Website (Pelanggan):** [https://www.penyewaanpikniktulip.my.id/pelanggan/dashboard.php](https://www.penyewaanpikniktulip.my.id/pelanggan/dashboard.php)
+
+- 🌐 [Kunjungi Dashboard Pelanggan](https://www.penyewaanpikniktulip.my.id/pelanggan/dashboard.php)
+- 🔐 [Kunjungi Login Admin](https://www.penyewaanpikniktulip.my.id/auth/login_admin.php)
 - **Git Repository URL:** `https://github.com/deaannd994-art/penyewaan_piknik`
 - **Localhost Development URL:** `http://localhost/penyewaan_piknik`
 
