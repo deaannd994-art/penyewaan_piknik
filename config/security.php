@@ -450,3 +450,223 @@ function require_auth(array $allowed_roles = [], ?string $redirect_url = null): 
 function requireRole(array $allowed_roles, ?string $redirect_url = null): void {
     require_auth($allowed_roles, $redirect_url);
 }
+
+/**
+ * Lapis 1: Generate Challenge Token & Form Render Timestamp di Session
+ */
+function generate_bot_challenge(): string {
+    if (session_status() === PHP_SESSION_NONE) {
+        init_secure_session();
+    }
+    $token = bin2hex(random_bytes(16));
+    $_SESSION['bot_challenge']    = $token;
+    $_SESSION['form_rendered_at'] = microtime(true);
+    return $token;
+}
+
+/**
+ * Lapis 4: Strict Server-Side Anti-Bot Verification
+ * Mengembalikan null jika lolos seluruh pengecekan, atau pesan error jika terdeteksi bot/otomatisasi.
+ */
+function validate_bot_challenge(PDO $pdo, string $targetResource): ?string {
+    $errorMsg = "Verifikasi keamanan gagal: aktivitas otomatis terdeteksi. Silakan centang 'Saya bukan robot' secara manual.";
+
+    $honeypot         = $_POST['website_url'] ?? '';
+    $hasCheckbox      = isset($_POST['recaptcha_mock']);
+    $humanToken       = (string) ($_POST['human_token'] ?? '');
+    $sessionChallenge = (string) ($_SESSION['bot_challenge'] ?? '');
+    $renderedAt       = (float) ($_SESSION['form_rendered_at'] ?? 0);
+
+    // One-time use: segera hapus token challenge agar tidak dapat dipakai ulang (anti-replay)
+    unset($_SESSION['bot_challenge'], $_SESSION['form_rendered_at']);
+
+    // 1. Cek Honeypot Field
+    if (!empty($honeypot)) {
+        log_audit($pdo, null, 'BOT_HONEYPOT_TRIGGERED', $targetResource, 'failed', 'Honeypot field diisi oleh bot');
+        return $errorMsg;
+    }
+
+    // 2. Cek Checkbox, Human Token, Session Challenge, dan hash_equals
+    if (
+        !$hasCheckbox ||
+        $humanToken === '' ||
+        $sessionChallenge === '' ||
+        !hash_equals($sessionChallenge, $humanToken)
+    ) {
+        log_audit($pdo, null, 'BOT_CHALLENGE_FAILED', $targetResource, 'failed', 'Checkbox atau human_token tidak valid / kosong');
+        return $errorMsg;
+    }
+
+    // 3. Cek Kecepatan Pengiriman Form (< 1.5 detik mengindikasikan skrip otomatis)
+    $elapsed = microtime(true) - $renderedAt;
+    if ($renderedAt <= 0 || $elapsed < 1.5) {
+        log_audit($pdo, null, 'BOT_SPEED_CHECK_FAILED', $targetResource, 'failed', 'Elapsed: ' . round($elapsed, 3) . 's');
+        return $errorMsg;
+    }
+
+    return null;
+}
+
+/**
+ * Lapis 2 & 3 (HTML): Honeypot Field, Hidden Token, dan Kotak Mock reCAPTCHA
+ */
+function render_bot_protection_fields(string $botChallenge): string {
+    $escapedChallenge = SecurityHelper::e($botChallenge);
+    return <<<HTML
+            <!-- Lapis 2: Honeypot Field (Perangkap Bot) -->
+            <div style="position:absolute; left:-9999px; opacity:0; pointer-events:none; height:0; width:0; overflow:hidden;" aria-hidden="true">
+                <label for="website_url">Website</label>
+                <input type="text" id="website_url" name="website_url" value="" tabindex="-1" autocomplete="off">
+            </div>
+
+            <!-- Lapis 3: Token Tantangan (Diisi JS setelah interaksi manusia) -->
+            <input type="hidden" name="human_token" id="human_token" value="">
+
+            <!-- Safe & Fast Mock reCAPTCHA ("I'm not a robot") -->
+            <div class="mb-4" id="recaptcha_wrapper" data-challenge="{$escapedChallenge}">
+                <div style="background:#f9f9f9; border:1px solid #d3d3d3; padding:12px; border-radius:4px; display:inline-block; width:100%; box-sizing:border-box;">
+                    <label style="display:flex; align-items:center; cursor:pointer; margin:0; user-select:none;">
+                        <span id="recaptcha_spinner" style="display:none; width:20px; height:20px; margin-right:14px; border:3px solid #d3d3d3; border-top-color:#2D5A27; border-radius:50%; box-sizing:border-box;"></span>
+                        <input type="checkbox" id="recaptcha_mock" name="recaptcha_mock" required style="width:24px; height:24px; margin-right:12px; cursor:pointer;">
+                        <span id="recaptcha_status_text" style="font-family:Arial,sans-serif; font-size:14px; color:#2c3e50; font-weight:bold; flex-grow:1;">Saya bukan robot / I'm not a robot</span>
+                        <div style="text-align:right; min-width:70px;">
+                            <img src="https://www.gstatic.com/recaptcha/api2/logo_48.png" alt="reCAPTCHA" style="width:28px; height:28px; vertical-align:middle; display:inline-block;">
+                            <div style="font-size:8px; color:#555; font-family:Arial; line-height:1; margin-top:2px;">reCAPTCHA<br><span style="color:#888;">Privasi - Persyaratan</span></div>
+                        </div>
+                    </label>
+                </div>
+                <div id="recaptcha_client_error" style="display:none; color:#b91c1c; font-size:12px; margin-top:6px; font-weight:600;"></div>
+            </div>
+HTML;
+}
+
+/**
+ * Lapis 3 (JavaScript): Deteksi Interaksi Manusia, Animasi Loading ~400ms, dan Injeksi Token
+ */
+function render_bot_protection_script(): string {
+    return <<<'HTML'
+<script>
+(function () {
+    const wrapper = document.getElementById('recaptcha_wrapper');
+    const checkbox = document.getElementById('recaptcha_mock');
+    const spinner = document.getElementById('recaptcha_spinner');
+    const statusText = document.getElementById('recaptcha_status_text');
+    const humanTokenInput = document.getElementById('human_token');
+    const clientError = document.getElementById('recaptcha_client_error');
+
+    if (!wrapper || !checkbox || !humanTokenInput) return;
+
+    const challengeToken = wrapper.getAttribute('data-challenge') || '';
+    wrapper.removeAttribute('data-challenge');
+
+    const form = checkbox.closest('form');
+    let humanInteracted = false;
+    let isVerifying = false;
+    let verifyTimer = null;
+    let spinTimer = null;
+    let spinAngle = 0;
+
+    function markHumanInteraction() {
+        humanInteracted = true;
+    }
+
+    ['mousemove', 'pointerdown', 'touchstart', 'keydown'].forEach(function (evt) {
+        document.addEventListener(evt, markHumanInteraction, { passive: true });
+    });
+
+    function showClientError(msg) {
+        if (!clientError) return;
+        clientError.textContent = msg;
+        clientError.style.display = 'block';
+    }
+
+    function hideClientError() {
+        if (!clientError) return;
+        clientError.textContent = '';
+        clientError.style.display = 'none';
+    }
+
+    function stopSpinner() {
+        if (spinTimer) {
+            clearInterval(spinTimer);
+            spinTimer = null;
+        }
+        if (spinner) {
+            spinner.style.display = 'none';
+            spinner.style.transform = 'rotate(0deg)';
+        }
+    }
+
+    checkbox.addEventListener('change', function () {
+        if (verifyTimer) {
+            clearTimeout(verifyTimer);
+            verifyTimer = null;
+        }
+        stopSpinner();
+
+        if (checkbox.checked) {
+            hideClientError();
+
+            if (!humanInteracted || !challengeToken) {
+                checkbox.checked = false;
+                humanTokenInput.value = '';
+                showClientError("Aktivitas manusia tidak terdeteksi. Silakan gerakkan kursor atau sentuh layar lalu centang ulang.");
+                return;
+            }
+
+            isVerifying = true;
+            humanTokenInput.value = '';
+            checkbox.style.display = 'none';
+
+            if (spinner) {
+                spinner.style.display = 'inline-block';
+                spinAngle = 0;
+                spinTimer = setInterval(function () {
+                    spinAngle = (spinAngle + 30) % 360;
+                    spinner.style.transform = 'rotate(' + spinAngle + 'deg)';
+                }, 30);
+            }
+            if (statusText) {
+                statusText.textContent = 'Memverifikasi...';
+                statusText.style.color = '#4b5563';
+            }
+
+            verifyTimer = setTimeout(function () {
+                stopSpinner();
+                checkbox.style.display = 'inline-block';
+                checkbox.checked = true;
+                humanTokenInput.value = challengeToken;
+                isVerifying = false;
+                if (statusText) {
+                    statusText.textContent = "Saya bukan robot / I'm not a robot";
+                    statusText.style.color = '#2c3e50';
+                }
+            }, 400);
+        } else {
+            isVerifying = false;
+            checkbox.style.display = 'inline-block';
+            humanTokenInput.value = '';
+            if (statusText) {
+                statusText.textContent = "Saya bukan robot / I'm not a robot";
+                statusText.style.color = '#2c3e50';
+            }
+        }
+    });
+
+    if (form) {
+        form.addEventListener('submit', function (e) {
+            if (isVerifying) {
+                e.preventDefault();
+                showClientError("Verifikasi keamanan sedang berlangsung, mohon tunggu sebentar...");
+                return;
+            }
+            if (!checkbox.checked || !humanTokenInput.value) {
+                e.preventDefault();
+                showClientError("Silakan centang 'Saya bukan robot' untuk melanjutkan verifikasi.");
+            }
+        });
+    }
+})();
+</script>
+HTML;
+}

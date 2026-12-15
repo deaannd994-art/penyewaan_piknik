@@ -7,6 +7,7 @@ $error = '';
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     SecurityHelper::requireCsrf();
 
+    $botError = validate_bot_challenge($pdo, 'auth/register.php');
     $nama     = trim($_POST['nama'] ?? '');
     $email    = strtolower(trim($_POST['email'] ?? ''));
     $password = $_POST['password'] ?? '';
@@ -14,12 +15,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $alamat   = trim($_POST['alamat'] ?? '');
     $role     = 'pelanggan';
 
-    if (empty($nama) || empty($email) || empty($password)) {
+    if ($botError !== null) {
+        http_response_code(400);
+        $error = $botError;
+    } elseif (empty($nama) || empty($email) || empty($password)) {
         http_response_code(400);
         $error = "Nama, email, dan password wajib diisi!";
-    } elseif (!isset($_POST['recaptcha_mock'])) {
-        http_response_code(400);
-        $error = "Silakan centang 'Saya bukan robot' untuk melanjutkan.";
     } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
         http_response_code(400);
         $error = "Format email tidak valid!";
@@ -68,6 +69,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 }
+
+$botChallenge = generate_bot_challenge();
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -153,19 +156,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                           placeholder="Alamat domisili atau pengiriman..."><?= SecurityHelper::e($_POST['alamat'] ?? '') ?></textarea>
             </div>
 
-            <!-- Safe & Fast Mock reCAPTCHA ("I'm not a robot") -->
-            <div class="mb-4">
-                <div style="background:#f9f9f9; border:1px solid #d3d3d3; padding:12px; border-radius:4px; display:inline-block; width:100%; box-sizing:border-box;">
-                    <label style="display:flex; align-items:center; cursor:pointer; margin:0; user-select:none;">
-                        <input type="checkbox" id="recaptcha_mock" name="recaptcha_mock" required style="width:24px; height:24px; margin-right:12px; cursor:pointer;">
-                        <span style="font-family:Arial,sans-serif; font-size:14px; color:#2c3e50; font-weight:bold; flex-grow:1;">Saya bukan robot / I'm not a robot</span>
-                        <div style="text-align:right; min-width:70px;">
-                            <img src="https://www.gstatic.com/recaptcha/api2/logo_48.png" alt="reCAPTCHA" style="width:28px; height:28px; vertical-align:middle; display:inline-block;">
-                            <div style="font-size:8px; color:#555; font-family:Arial; line-height:1; margin-top:2px;">reCAPTCHA<br><span style="color:#888;">Privasi - Persyaratan</span></div>
-                        </div>
-                    </label>
-                </div>
-            </div>
+<?= render_bot_protection_fields($botChallenge) ?>
 
             <button type="submit" class="btn btn-primary btn-full btn-lg mt-3">
                 Daftar Akun Baru
@@ -182,5 +173,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 </div>
 
 <script src="<?= app_path('public/assets/js/app.js') ?>"></script>
+<?= render_bot_protection_script() ?>
 </body>
 </html>
